@@ -1553,7 +1553,24 @@ async function reload(){
   await loadOrders($("#date").value);
   if(loadedDate && !datePicked){ const iso=mdyToISO(loadedDate); if(iso) $("#date").value=iso; }  // chip follows the live board until someone picks a date
   renderLocations();
+  applyDeepLink();
   if(!$("#screenList").classList.contains("hidden")) renderList();
+}
+
+// Deep link: ?loc=<store>&mode=shop&pick=batch opens straight to that store's Shop orders → Batch picking.
+// loc matches a location tile (e.g. akron, wilkes-barre). Used once per page load, then taken out of the address bar.
+const DEEP=(()=>{try{const q=new URLSearchParams(location.search);return {loc:slug(q.get("loc")||""),mode:String(q.get("mode")||"").toLowerCase(),pick:String(q.get("pick")||"").toLowerCase(),used:false};}catch(e){return {used:true};}})();
+function applyDeepLink(){
+  if(DEEP.used || !DEEP.loc || !LOCATIONS.length) return;
+  const d=DEEP.loc;
+  const L=LOCATIONS.find(x=>x.key===d) || LOCATIONS.find(x=>x.key.startsWith(d)||d.startsWith(x.key)||slug(x.city).startsWith(d));
+  DEEP.used=true;
+  try{ const q=new URLSearchParams(location.search); ["loc","mode","pick"].forEach(k=>q.delete(k));
+       history.replaceState(null,"",location.pathname+(q.toString()?"?"+q:"")+location.hash); }catch(e){}
+  if(!L) return;
+  openLocation(L.key);
+  if(DEEP.mode==="shop"||DEEP.mode==="runsheet"||DEEP.pick==="batch") setMode("runsheet");
+  if(DEEP.pick==="batch" && typeof BATCH!=="undefined" && BATCH.setOn) BATCH.setOn(true);
 }
 
 $("#date").value=todayISO();
