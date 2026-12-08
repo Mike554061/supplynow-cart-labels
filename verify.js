@@ -205,19 +205,21 @@ const VERIFY = (() => {
   // doesn't know that status, so those lines are stored as manual + scanned_code BATCH-CHECK instead.
   const isVisual = c => c.scan_status === "visual" || (c.scan_status === "manual" && c.scanned_code === "BATCH-CHECK");
   const isScanned = c => (c.scan_status === "match" || c.scan_status === "manual") && !isVisual(c);
-  const isSub = c => !!c.sub_item || /^Substitut/i.test(c.note || "");
+  const hasSubEntry = c => !!(c.sub_item_number || c.sub_desc);      // the selector entered what went in instead
+  const isSub = c => hasSubEntry(c) || !!c.sub_item || /^Substitut/i.test(c.note || "");
   function check(line) { return (S.cur.data.checks[String(line)] = S.cur.data.checks[String(line)] || {}); }
   function lineOf(n) { return S.cur.data.lines.find(l => l.line === n); }
   function lineClass(c) {
     if (c.scan_status === "mismatch") return "st-bad";
+    if (c.qty_status && isSub(c)) return "st-more";
     if (c.qty_status === "less") return "st-less";
     if (c.qty_status === "more") return "st-more";
     if (c.qty_status === "ok") return "st-ok";
     return "";
   }
   // done = quantity confirmed and item scanned (or checked by sight in a batch pick); an out-of-stock line
-  // (less, 0) has nothing to scan
-  const isComplete = c => !!c.qty_status && (isScanned(c) || isVisual(c) || (c.qty_status === "less" && Number(c.actual_qty) === 0));
+  // (less, 0) has nothing to scan; a substituted line is done once the substitute is entered (its barcode isn't the ordered one)
+  const isComplete = c => !!c.qty_status && (isScanned(c) || isVisual(c) || (c.qty_status === "less" && Number(c.actual_qty) === 0) || hasSubEntry(c));
   const isException = c => c.qty_status === "less" || c.qty_status === "more" || c.scan_status === "mismatch" || isSub(c);
   function summary() {
     const L = S.cur.data.lines, out = { total: L.length, qty: 0, scanned: 0, complete: 0, clean: 0, exceptions: 0 };
@@ -277,28 +279,39 @@ const VERIFY = (() => {
   /* ---------- quantity: exact / less / more ---------- */
   function qtyOk(line) {
     const l = lineOf(line), c = check(line);
-    if (c.qty_status === "ok") return save(line, { qty_status: null, actual_qty: null });
-    S.cur.adj = null;
-    return save(line, { qty_status: "ok", actual_qty: l.qty });
+    if (c.qty_status === "ok" && !isSub(c)) return save(line, { qty_status: null, actual_qty: null });
+    S.cur.adj = null; SUBP.cur = null;
+    return save(line, Object.assign({ qty_status: "ok", actual_qty: l.qty }, isSub(c) ? Object.assign({ note: null }, SUB_CLEAR) : {}));
   }
   function qtyAdj(line, kind) {
     const l = lineOf(line), c = check(line);
-    const start = c.qty_status === kind && c.actual_qty != null ? c.actual_qty
+    const sub = isSub(c) && !!c.qty_status;
+    const start = (c.qty_status === kind || sub) && c.actual_qty != null ? c.actual_qty
       : kind === "less" ? Math.max(0, (l.qty || 0) - 1) : (l.qty || 0) + 1;
-    S.cur.adj = { line, kind, val: start, reason: c.qty_status === kind ? (c.note || "") : "" };
+    S.cur.adj = { line, kind, val: start, start, reason: sub ? "Substituted" : c.qty_status === kind ? (c.note || "") : "" };
+    if (sub) subOpen(S.cur.adj, c, l.qty, render);
     render();
     const i = el("adjVal"); if (i) i.focus();
   }
   function adjStep(d) { const a = S.cur.adj; a.val = Math.max(0, Math.round(((Number(a.val) || 0) + d) * 100) / 100); render(); }
   function adjInput(v) { S.cur.adj.val = v; }
-  function adjReason(r) { const a = S.cur.adj; a.reason = a.reason === r ? "" : r; render(); }
-  function adjCancel() { S.cur.adj = null; render(); }
+  function adjReason(r) {
+    const a = S.cur.adj; a.reason = a.reason === r ? "" : r;
+    if (a.reason === "Substituted") subOpen(a, check(a.line), lineOf(a.line).qty, render); else SUBP.cur = null;
+    render();
+  }
+  function adjCancel() { S.cur.adj = null; SUBP.cur = null; render(); }
+  // a line's quantity save; with the Substituted reason it carries the substitute (sub_qty = the quantity going)
+  function qtyFields(a, l, v) {
+    const status = v === l.qty ? "ok" : v < l.qty ? "less" : "more";
+    if (a.reason === "Substituted") return Object.assign({ qty_status: status, actual_qty: v, note: "Substituted" }, subFields(a.sp, v));
+    return Object.assign({ qty_status: status, actual_qty: v, note: status === "ok" ? null : (a.reason || null) }, SUB_CLEAR);
+  }
   function adjSave() {
     const a = S.cur.adj, l = lineOf(a.line), v = Number(a.val);
     if (isNaN(v) || v < 0) { alert("Enter the quantity you actually have."); return; }
-    S.cur.adj = null;
-    const status = v === l.qty ? "ok" : v < l.qty ? "less" : "more";
-    return save(a.line, { qty_status: status, actual_qty: v, note: status === "ok" ? null : (a.reason || null) });
+    S.cur.adj = null; SUBP.cur = null;
+    return save(a.line, qtyFields(a, l, v));
   }
 
   /* ---------- order picked ---------- */
@@ -306,7 +319,8 @@ const VERIFY = (() => {
     return S.cur.data.lines.map(l => ({ l, c: S.cur.data.checks[String(l.line)] || {} }))
       .filter(x => isException(x.c))
       .map(({ l, c }) => ({ line: l.line, item: l.item, desc: l.desc, ordered: l.qty, actual: c.actual_qty,
-        qty_status: c.qty_status, scan_status: c.scan_status, scanned_code: c.scanned_code, note: c.note, sub_item: c.sub_item || null }));
+        qty_status: c.qty_status, scan_status: c.scan_status, scanned_code: c.scanned_code, note: c.note, sub_item: c.sub_item || null,
+        sub_item_number: c.sub_item_number || null, sub_desc: c.sub_desc || null, sub_qty: c.sub_qty == null ? null : c.sub_qty }));
   }
   function isMarkedDone() {
     const uid = S.cur.uid;
@@ -370,7 +384,7 @@ const VERIFY = (() => {
         </div>
       </div>
       ${a ? `<div class="adj">
-        <div class="row"><span class="lbl">${a.kind === "less" ? "Actual (less than" : "Actual (more than"} ${fmtQty(l.qty)})</span></div>
+        <div class="row"><span class="lbl">${a.reason === "Substituted" ? `Substitute: how many are going? (ordered ${fmtQty(l.qty)})` : `${a.kind === "less" ? "Actual (less than" : "Actual (more than"} ${fmtQty(l.qty)})`}</span></div>
         <div class="row">
           <button class="step" onclick="VERIFY.adjStep(-1)" aria-label="One less">−</button>
           <input id="adjVal" type="number" inputmode="decimal" min="0" step="any" value="${esc(a.val)}" oninput="VERIFY.adjInput(this.value)">
@@ -380,6 +394,7 @@ const VERIFY = (() => {
         </div>
         <div class="reasons">${reasons.map(r => `<button class="${a.reason === r ? "on" : ""}" onclick="VERIFY.adjReason('${r}')">${r}</button>`).join("")}
           <button onclick="VERIFY.adjCancel()">Cancel</button></div>
+        ${a.reason === "Substituted" && a.sp ? subHtml(a.sp) : ""}
       </div>` : ""}
       ${chips.length ? `<div class="lnstat">${chips.join("")}</div>` : ""}
     </div>`;
@@ -510,6 +525,102 @@ const VERIFY = (() => {
     else alert((r && r.error) || "Couldn't remove the add-on.");
   }
 
+  /* ---------- substitute picker: what went in instead (Substituted reason here, Sub in batch.js) ----------
+     Type the item # or UPC, scan the substitute's barcode, or search by name → pick the RD item (desc, bin, photo).
+     "Can't find it" takes a short description instead, so the selector is never stuck. Saved with the line as
+     sub_item_number, sub_upc, sub_desc, sub_qty, plus sub_item: one line of text the older screens show.
+     One picker is open at a time (SUBP.cur); its owner hands over a re-render so async lookups can redraw. */
+  const SUB_CLEAR = { sub_item: null, sub_item_number: null, sub_upc: null, sub_desc: null, sub_qty: null };
+  const SUBP = { cur: null };
+  function subState(c, store) {
+    c = c || {};
+    const pick = c.sub_item_number ? { item: String(c.sub_item_number), upc: c.sub_upc || "", desc: c.sub_desc || "", bin: "", img: "" } : null;
+    const free = !pick && (c.sub_desc || (c.sub_item && c.sub_item !== "Substituted" ? c.sub_item : ""));
+    return { q: "", results: [], pick, manual: !!free, desc: free || "", busy: false, err: "", store: store || "" };
+  }
+  function subOpen(a, c, ordered, rerender, store) {   // a = the owner's adjust panel state
+    if (!a.sp) {
+      a.sp = subState(isSub(c) ? c : null, store != null ? store : (S.cur && S.cur.data && S.cur.data.order.store_key) || "");
+      if (a.kind === "less" && !isSub(c) && Number(a.val) === Number(a.start)) a.val = ordered;   // default: the full quantity goes
+    }
+    SUBP.cur = { st: a.sp, rerender };
+  }
+  function subText(sp) {               // one line for the chips and the depot@ email of older servers
+    if (!sp) return "";
+    if (sp.pick) return `RD #${sp.pick.item} ${sp.pick.desc || ""}`.trim();
+    const d = String(sp.desc || "").trim() || (/\D/.test(sp.q || "") ? String(sp.q).trim() : "");
+    return d;
+  }
+  function subFields(sp, qty) {
+    const f = Object.assign({}, SUB_CLEAR, { sub_qty: qty == null || isNaN(qty) ? null : Number(qty) });
+    if (!sp) return f;
+    if (sp.pick) return Object.assign(f, { sub_item_number: sp.pick.item, sub_upc: digits(sp.pick.upc) || null,
+                                           sub_desc: sp.pick.desc || null, sub_item: subText(sp) });
+    const d = subText(sp);
+    return d ? Object.assign(f, { sub_desc: d, sub_item: d }) : f;
+  }
+  function subHtml(sp) {
+    const it = sp.pick;
+    let body;
+    if (it) body = `<div class="subp-pick">${it.img ? `<img src="${esc(it.img)}" alt="">` : ""}
+        <div><b>#${esc(it.item)}</b> ${esc(it.desc)}<br><small>${it.upc ? "UPC " + esc(it.upc) : ""}${it.bin ? " · BIN " + esc(it.bin) : ""}</small></div>
+        <button onclick="VERIFY.sub.change()">Change</button></div>`;
+    else if (sp.manual) body = `<input class="subp-in" id="subpDesc" placeholder="Describe it: brand, size" value="${esc(sp.desc)}" oninput="VERIFY.sub.desc(this.value)">
+        <button class="subp-link" onclick="VERIFY.sub.manual(false)">Look it up instead</button>`;
+    else body = `<div class="subp-row"><input class="subp-in" id="subpQ" placeholder="Item #, UPC or name" value="${esc(sp.q)}" enterkeyhint="search"
+          oninput="VERIFY.sub.q(this.value)" onkeydown="if(event.key==='Enter')VERIFY.sub.find()"><button class="subp-go" onclick="VERIFY.sub.find()">${sp.busy ? "…" : "Find"}</button></div>
+        <div class="subp-row"><button onclick="VERIFY.sub.scan()">${CAM} Scan barcode</button><button onclick="VERIFY.sub.manual(true)">Can't find it</button></div>
+        ${sp.results.length ? `<div class="ao-res subp-res">${sp.results.map((r, i) => `<button onclick="VERIFY.sub.pick(${i})">${r.img ? `<img src="${esc(r.img)}" alt="">` : ""}
+          <span><b>#${esc(r.item)}</b> ${esc(r.desc)}<br><small>UPC ${esc(r.upc || "—")} · BIN ${esc(r.bin || "?")}</small></span></button>`).join("")}</div>` : ""}`;
+    return `<div class="subp"><div class="subp-h">Substitute: what went in instead?</div>${body}
+      ${sp.err ? `<div class="ao-err">${esc(sp.err)}</div>` : ""}</div>`;
+  }
+  const subCur = () => SUBP.cur && SUBP.cur.st;
+  function subRedraw() { if (SUBP.cur && SUBP.cur.rerender) SUBP.cur.rerender(); }
+  function subQ(v) { const sp = subCur(); if (sp) sp.q = v; }
+  function subDesc(v) { const sp = subCur(); if (sp) sp.desc = v; }
+  function subManual(on) {
+    const sp = subCur(); if (!sp) return;
+    sp.manual = !!on; sp.err = ""; sp.results = [];
+    if (on && !sp.desc && /\D/.test(sp.q || "")) sp.desc = sp.q.trim();
+    subRedraw();
+    setTimeout(() => { const i = el(on ? "subpDesc" : "subpQ"); if (i) i.focus(); }, 0);
+  }
+  function subChange() { const sp = subCur(); if (!sp) return; sp.pick = null; sp.results = []; subRedraw(); setTimeout(() => { const i = el("subpQ"); if (i) i.focus(); }, 0); }
+  function subPick(i) { const sp = subCur(); if (!sp || !sp.results[i]) return; sp.pick = sp.results[i]; sp.results = []; sp.err = ""; sp.manual = false; subRedraw(); }
+  async function subLookup(params, label) {
+    const sp = subCur(); if (!sp) return;
+    sp.busy = true; sp.err = ""; sp.results = []; subRedraw();
+    let r = null;
+    try { r = await getJSON("addon_lookup?sub=1&" + params + "&store=" + encodeURIComponent(sp.store || "")); } catch (e) {}
+    if (subCur() !== sp) return;
+    sp.busy = false;
+    if (!r || !r.ok) sp.err = (r && r.error && r.error !== "not found" ? r.error + ". " : "Lookup isn't available right now. ") + "Tap Can't find it and describe it.";
+    else if (r.items.length === 1) { sp.pick = r.items[0]; sp.manual = false; }
+    else if (!r.items.length) sp.err = `No item matches ${label}. Try the item # or name, or tap Can't find it.`;
+    else sp.results = r.items;
+    subRedraw();
+  }
+  function subFind() {
+    const sp = subCur(); if (!sp) return;
+    const q = String(sp.q || "").trim();
+    if (q.length < 2) { sp.err = "Type the item #, UPC or at least 2 letters of the name."; return subRedraw(); }
+    const d = digits(q);
+    if (d.length >= 8 && d === q.replace(/\s/g, ""))         // a typed UPC: try it with and without the check digit
+      return subLookup("q=" + encodeURIComponent(q) + "&upcs=" + [...upcKeys(d)].join(","), q);
+    subLookup("q=" + encodeURIComponent(q), `"${q}"`);
+  }
+  function subFromCode(code) { const sp = subCur(); if (!sp) return; sp.q = code; subLookup("upcs=" + [...upcKeys(code)].join(","), "barcode " + code); }
+  async function subScan() {           // the substitute's barcode: the guided pick's camera if it's running, else the same sheet
+    if (!subCur()) return;
+    if (S.scanner && S.scan && !S.scan.subOnly) { S.scan.subWait = true; S.lastCode = ""; return setPick("ready", "Scan the substitute's barcode"); }
+    S.scan = { subOnly: true, subWait: true, line: null, status: "ready", msg: "", code: "" };
+    S.lastCode = ""; S.lastAt = 0;
+    el("scanSheet").classList.remove("hidden");
+    renderPick(); wakeLock(true);
+    startCamera();
+  }
+
   /* ---------- guided pick: camera on top, one item card below, walking the order in bin order ---------- */
   let actx = null;
   function beep(ok) {
@@ -575,7 +686,11 @@ const VERIFY = (() => {
     S.lastCode = ""; S.lastAt = 0;
     el("scanSheet").classList.remove("hidden");
     renderPick(); wakeLock(true);
+    startCamera();
+  }
+  async function startCamera() {
     if (!(await loadScannerLib())) return setPick("bad", "The scanner didn't load. Check the connection, or use Type last 5.");
+    if (!S.scan) return;
     try {
       S.scanner = new Html5Qrcode("scanView", { formatsToSupport: formats(), verbose: false,
         useBarCodeDetectorIfSupported: true, experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
@@ -604,14 +719,23 @@ const VERIFY = (() => {
   }
   async function closeScanner() {
     const sheet = el("scanSheet"); if (sheet) sheet.classList.add("hidden");
+    const subOnly = S.scan && S.scan.subOnly;
     const sc = S.scanner; S.scanner = null; S.scan = null; S.torch = false; wakeLock(false);
     if (sc) { try { await sc.stop(); } catch (e) {} try { sc.clear(); } catch (e) {} }
-    if (S.cur) render();
+    if (subOnly) subRedraw(); else if (S.cur) render();
   }
   function setPick(kind, msg) { if (!S.scan) return; S.scan.status = kind; S.scan.msg = msg; renderPick(); }
 
   function renderPick() {
-    const host = el("pickCard"); if (!host || !S.scan || !S.cur || !S.cur.data) return;
+    const host = el("pickCard"); if (!host || !S.scan) return;
+    if (S.scan.subOnly) {                // camera opened just for a substitute's barcode
+      el("pickProg").innerHTML = "<b>Substitute</b>";
+      host.className = "pickcard" + (S.scan.status === "bad" ? " bad" : "");
+      host.innerHTML = `<div class="pc-banner${S.scan.status === "bad" ? " bad" : ""}">${esc(S.scan.msg || "Scan the substitute's barcode")}</div>
+        <div class="pc-adj"><div class="row"><button class="pc-cancel" onclick="VERIFY.closeScanner()">Cancel</button></div></div>`;
+      return;
+    }
+    if (!S.cur || !S.cur.data) return;
     const s = summary();
     el("pickProg").innerHTML = `<b>${s.complete}/${s.total}</b> picked${s.exceptions ? ` · <span class="pex">${s.exceptions} exception${s.exceptions > 1 ? "s" : ""}</span>` : ""}`;
     if (S.scan.line == null) {
@@ -632,11 +756,12 @@ const VERIFY = (() => {
       <div class="pc-item">${l.img ? `<img src="${esc(l.img)}" alt="">` : ""}<div><div class="pc-desc">${esc(l.desc)}</div>
         <div class="pc-upc">UPC ${esc(upc.slice(0, -5))}<b>${esc(upc.slice(-5))}</b></div>${l.note ? `<div class="lnsub">${esc(l.note)}</div>` : ""}</div></div>
       ${banner}
-      ${a ? `<div class="pc-adj"><span class="lbl">${a.kind === "less" ? "How many do you have?" : "How many are going?"}</span>
+      ${a ? `<div class="pc-adj"><span class="lbl">${a.reason === "Substituted" ? "Substitute: how many are going?" : a.kind === "less" ? "How many do you have?" : "How many are going?"}</span>
           <div class="row"><button class="step" onclick="VERIFY.pickStep(-1)" aria-label="One less">−</button>
           <input id="pickQty" type="number" inputmode="decimal" min="0" step="any" value="${esc(a.val)}" oninput="VERIFY.pickInput(this.value)">
           <button class="step" onclick="VERIFY.pickStep(1)" aria-label="One more">+</button><span class="lbl">${esc(unit)}</span></div>
           <div class="reasons">${reasons.map(r => `<button class="${a.reason === r ? "on" : ""}" onclick="VERIFY.pickReason('${r}')">${r}</button>`).join("")}</div>
+          ${a.reason === "Substituted" && a.sp ? subHtml(a.sp) : ""}
           <div class="row"><button class="pc-cancel" onclick="VERIFY.pickAdjCancel()">Cancel</button><button class="pc-ok" onclick="VERIFY.pickAdjSave()">Save &amp; next</button></div></div>`
         : `<div class="pc-qty"><button class="pc-ok${scanned ? " ready" : ""}" onclick="VERIFY.pickQty('ok')">✓ ${fmtQty(l.qty)} ${esc(unit)}</button>
           <button onclick="VERIFY.pickQty('less')">&lt; Less</button><button onclick="VERIFY.pickQty('more')">&gt; More</button></div>`}
@@ -644,10 +769,17 @@ const VERIFY = (() => {
   }
 
   async function onDecoded(text, photo, how) {
-    if (!S.scan || !S.cur) return;
+    if (!S.scan) return;
     const code = digits(text) || String(text);
     if (code === S.lastCode && Date.now() - S.lastAt < 2500) return;
     S.lastCode = code; S.lastAt = Date.now();
+    if (S.scan.subWait) {                // the substitute picker asked for this scan
+      beep(true);
+      if (S.scan.subOnly) await closeScanner();
+      else { S.scan.subWait = false; S.scan.msg = ""; renderPick(); }
+      return subFromCode(code);
+    }
+    if (!S.cur) return;
     const status = how === "typed" ? "manual" : "match";
     const cur = S.scan.line != null ? lineOf(S.scan.line) : null;
     if (cur && upcMatch(code, cur.upc)) {
@@ -682,28 +814,40 @@ const VERIFY = (() => {
     const s = S.scan; if (!s || s.line == null) return;
     const l = lineOf(s.line);
     if (kind === "ok") {
-      await save(l.line, { qty_status: "ok", actual_qty: l.qty, note: null });
+      await save(l.line, Object.assign({ qty_status: "ok", actual_qty: l.qty, note: null }, SUB_CLEAR));
       if (isComplete(check(l.line))) return advance(l.line, 250);
       return setPick("ready", "Quantity saved. Scan the barcode to confirm the item.");
     }
-    s.adj = { kind, val: kind === "less" ? Math.max(0, (l.qty || 0) - 1) : (l.qty || 0) + 1, reason: "" };
+    const start = kind === "less" ? Math.max(0, (l.qty || 0) - 1) : (l.qty || 0) + 1;
+    s.adj = { kind, val: start, start, reason: "" };
     renderPick(); const i = el("pickQty"); if (i) i.focus();
   }
   function pickStep(d) { const a = S.scan.adj; a.val = Math.max(0, Math.round(((Number(a.val) || 0) + d) * 100) / 100); renderPick(); }
   function pickInput(v) { S.scan.adj.val = v; }
-  function pickReason(r) { const a = S.scan.adj; a.reason = a.reason === r ? "" : r; renderPick(); }
-  function pickAdjCancel() { S.scan.adj = null; renderPick(); }
+  function pickReason(r) {
+    const a = S.scan.adj; a.reason = a.reason === r ? "" : r;
+    if (a.reason === "Substituted") subOpen(a, check(S.scan.line), lineOf(S.scan.line).qty, renderPick); else SUBP.cur = null;
+    renderPick();
+  }
+  function pickAdjCancel() { S.scan.adj = null; S.scan.subWait = false; SUBP.cur = null; renderPick(); }
   async function pickAdjSave() {
     const s = S.scan, a = s.adj, l = lineOf(s.line), v = Number(a.val);
     if (isNaN(v) || v < 0) return;
-    const st = v === l.qty ? "ok" : v < l.qty ? "less" : "more";
-    s.adj = null;
-    await save(l.line, { qty_status: st, actual_qty: v, note: st === "ok" ? null : (a.reason || null) });
+    s.adj = null; s.subWait = false; SUBP.cur = null;
+    await save(l.line, qtyFields(a, l, v));
     if (isComplete(check(l.line))) return advance(l.line, 250);
     setPick("ready", "Saved. Scan the barcode to confirm the item.");
   }
   function pickSkip() { const s = S.scan; if (s && s.line != null) advance(s.line, 0); }
   function typeLast5() {
+    if (S.scan && S.scan.subWait) {
+      const t = String(prompt("Type the substitute's item # or UPC:") || "").trim();
+      if (!t) return;
+      const sp = subCur();
+      if (S.scan.subOnly) closeScanner(); else { S.scan.subWait = false; renderPick(); }
+      if (sp) { sp.q = t; subFind(); }
+      return;
+    }
     const v = digits(prompt("Type the last 5 digits of the UPC (the numbers under the barcode):") || "").slice(-5);
     if (!v || !S.scan) return;
     const hits = S.cur.data.lines.filter(l => strip0(digits(l.upc)).endsWith(v));
@@ -762,8 +906,11 @@ const VERIFY = (() => {
            scanLine, scanAll, closeScanner, torch, typeLast5, onPhoto,
            pickQty, pickStep, pickInput, pickReason, pickAdjCancel, pickAdjSave, pickSkip, pickMarkWrong,
            addonOpen, addonClose, addonField, addonLookup, addonPick, addonSave, removeAddon,
+           // substitute picker (also used by batch.js): owner keeps the state on its adjust panel (a.sp)
+           sub: { open: subOpen, html: subHtml, fields: subFields, text: subText, clear: SUB_CLEAR, close() { SUBP.cur = null; },
+                  q: subQ, desc: subDesc, manual: subManual, change: subChange, pick: subPick, find: subFind, scan: subScan },
            // batch.js (batch picking) reuses this file's connection: device key, legacy fallback, offline queue
            net: { get: getJSON, post: postJSON, save: saveCheck, flush: flushQueue, who, date: batchDate },
-           util: { fileToJpeg, beep, wakeLock, esc, fmtQty, isVisual, isScanned, isSub, isComplete, isException },
+           util: { fileToJpeg, beep, wakeLock, esc, fmtQty, isVisual, isScanned, isSub, hasSubEntry, isComplete, isException },
            _upcMatch: upcMatch, _simScan: code => onDecoded(code, null, "camera") };   // _ = test hooks
 })();

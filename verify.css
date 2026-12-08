@@ -205,3 +205,22 @@ body.verifying .livefab{display:none}
 
 /* unit / case under each quantity: the app's yellow (same as the substitution note) */
 .lnqty span{color:var(--amber)}
+
+/* substitute picker (Substituted reason / batch Sub): item #, UPC scan or name → the RD item that went in instead */
+.subp{display:grid;gap:8px;border:1px solid #2b3f73;border-radius:11px;padding:10px;background:var(--panel)}
+.subp-h{font-size:12px;font-weight:800;color:var(--more);letter-spacing:.02em}
+.subp-row{display:flex;gap:8px}
+.subp-row > button,.subp .subp-go,.subp-pick button{flex:1;min-height:48px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);
+  font-weight:800;font-size:14px;color:var(--txt);display:flex;align-items:center;justify-content:center;gap:6px;padding:0 10px}
+.subp-row > button svg{width:18px;height:18px}
+.subp .subp-go{flex:none;min-width:72px;background:var(--more);border-color:var(--more);color:#06112b}
+.adj .subp input.subp-in,.pc-adj .subp input.subp-in,.subp input.subp-in{flex:1;width:100%;min-width:0;height:48px;border-radius:10px;border:1px solid var(--line);
+  background:var(--ink);color:var(--txt);font-size:16px;font-weight:600;text-align:left;padding:0 12px;font-family:inherit}
+.subp-res{max-height:260px}
+.subp-res button{min-height:56px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);color:var(--txt);font-size:13px}
+.subp-pick{display:flex;gap:10px;align-items:center;font-size:13.5px;line-height:1.35}
+.subp-pick img{width:52px;height:52px;object-fit:contain;background:#fff;border-radius:8px;flex:none}
+.subp-pick > div{flex:1;min-width:0}
+.subp-pick small{color:var(--dim);font-family:var(--mono)}
+.subp-pick button{flex:none;min-width:84px}
+.subp .subp-link{justify-self:start;background:none;border:0;color:var(--more);font-weight:700;font-size:13px;padding:6px 0;min-height:36px}

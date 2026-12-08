@@ -20,7 +20,8 @@ const BATCH = (() => {
               filter: "todo", adj: null, confirm: false, busy: false, proof: {}, mkeys: [], clines: [] };
 
   const ready = () => typeof VERIFY !== "undefined" && !!VERIFY.net;
-  const net = () => VERIFY.net, U = () => VERIFY.util;
+  const net = () => VERIFY.net, U = () => VERIFY.util, SUB = () => VERIFY.sub;
+  const CLR = () => Object.assign({}, SUB().clear);          // a non-sub save clears the substitute fields
   const el = id => document.getElementById(id);
   const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const fmt = n => n == null || isNaN(n) ? "—" : (Math.round(n * 100) / 100).toString();
@@ -237,6 +238,7 @@ const BATCH = (() => {
     const p = S.b.picks[e.key] || {};
     const val = p.st === kind || (kind === "less" && p.st === "out") ? p.qty : kind === "less" ? Math.max(0, e.total - 1) : e.total;
     S.adj = { scope: "m", i, key: e.key, kind, val, max: e.total, unit: e.unit, reason: p.st === kind ? p.reason || "" : "", sub: p.sub || "" };
+    if (kind === "sub") SUB().open(S.adj, p.st === "sub" ? pickAsCheck(p) : {}, e.total, render, batchStore());
     render(); focusAdj();
   }
 
@@ -253,11 +255,33 @@ const BATCH = (() => {
         if (give <= 0 && pt.qty > 0) st = "out";
         else if (p.st === "sub") st = "sub";
         else st = give >= pt.qty ? "ok" : "less";
-        out[pt.id + "|" + pt.line] = { st, qty: give, sub: p.sub || "",
+        out[pt.id + "|" + pt.line] = { st, qty: give, sub: p.sub || "", subPick: p.subPick || null,
           reason: st === "out" ? (p.st === "less" && p.reason ? p.reason : "Out of stock") : st === "less" ? (p.reason || "Short on shelf") : "" };
       });
     });
     return out;
+  }
+
+  // the master pick's substitute, in the shape of a line check (so the picker can reopen it)
+  function pickAsCheck(p) {
+    const sp = p && p.subPick;
+    if (sp && sp.item) return { sub_item_number: sp.item, sub_upc: sp.upc, sub_desc: sp.desc, sub_item: p.sub };
+    return { sub_desc: (sp && sp.desc) || p.sub || "", sub_item: p.sub || "" };
+  }
+  function batchStore() {              // store_key for bins in the picker: from any loaded order of this batch
+    const d = Object.values(S.data || {}).find(x => x && x.order && x.order.store_key);
+    return d ? d.order.store_key : "";
+  }
+  // a Sub save on one order line; sp = the picker (quick check), or the master pick's subPick shared out
+  function subLineFields(v, ordered, text, fields) {
+    return Object.assign({ qty_status: qtyStatus(v, ordered), actual_qty: v, note: "Substituted" + (text ? ": " + text : "") },
+      fields, { sub_item: text || "Substituted" });
+  }
+  function fieldsFromSubPick(sp, qty) {
+    const f = Object.assign(CLR(), { sub_qty: qty });
+    if (sp && sp.item) return Object.assign(f, { sub_item_number: sp.item, sub_upc: sp.upc || null, sub_desc: sp.desc || null });
+    if (sp && sp.desc) return Object.assign(f, { sub_desc: sp.desc });
+    return f;
   }
 
   /* ---------- step 3: sort into orders + quick check (no barcode) ---------- */
@@ -294,24 +318,23 @@ const BATCH = (() => {
     const x = ckLine(i); if (!x) return;
     const c = x.d.checks[String(x.l.line)] || {};
     if (lineDone(c) && c.qty_status === "ok" && !U().isSub(c)) {          // tap again: undo
-      return saveLine(x.l, Object.assign({ qty_status: null, actual_qty: null, note: null, sub_item: null },
+      return saveLine(x.l, Object.assign({ qty_status: null, actual_qty: null, note: null }, CLR(),
         U().isVisual(c) ? { scan_status: null, scanned_code: null } : {}));
     }
-    saveLine(x.l, Object.assign({ qty_status: "ok", actual_qty: x.l.qty, note: null, sub_item: null }, scanFields(c)));
+    saveLine(x.l, Object.assign({ qty_status: "ok", actual_qty: x.l.qty, note: null }, CLR(), scanFields(c)));
   }
   function cOut(i) {
     const x = ckLine(i); if (!x) return;
     const c = x.d.checks[String(x.l.line)] || {};
-    saveLine(x.l, Object.assign({ qty_status: "less", actual_qty: 0, note: "Out of stock", sub_item: null }, scanFields(c)));
+    saveLine(x.l, Object.assign({ qty_status: "less", actual_qty: 0, note: "Out of stock" }, CLR(), scanFields(c)));
   }
   function cSug(i) {                  // take the master pick's suggestion for this line in one tap
     const x = ckLine(i); if (!x) return;
     const s = allocation()[S.cur + "|" + x.l.line]; if (!s) return;
     const c = x.d.checks[String(x.l.line)] || {}, ordered = Number(x.l.qty) || 0;
     if (s.st === "out") return cOut(i);
-    if (s.st === "sub") return saveLine(x.l, Object.assign({ qty_status: qtyStatus(s.qty, ordered), actual_qty: s.qty,
-      note: "Substituted" + (s.sub ? ": " + s.sub : ""), sub_item: s.sub || "Substituted" }, scanFields(c)));
-    if (s.st === "less") return saveLine(x.l, Object.assign({ qty_status: "less", actual_qty: s.qty, note: s.reason || null, sub_item: null }, scanFields(c)));
+    if (s.st === "sub") return saveLine(x.l, Object.assign(subLineFields(s.qty, ordered, s.sub, fieldsFromSubPick(s.subPick, s.qty)), scanFields(c)));
+    if (s.st === "less") return saveLine(x.l, Object.assign({ qty_status: "less", actual_qty: s.qty, note: s.reason || null }, CLR(), scanFields(c)));
     return cOk(i);
   }
   function cAdj(i, kind) {
@@ -323,6 +346,8 @@ const BATCH = (() => {
                                 : (cur != null && U().isSub(c) ? cur : s && s.st === "sub" ? s.qty : ordered);
     S.adj = { scope: "c", i, kind, val, max: ordered, unit: unitOf(x.l), reason: kind === "less" && c.qty_status === "less" ? (c.note || "") : "",
               sub: kind === "sub" ? (c.sub_item && c.sub_item !== "Substituted" ? c.sub_item : (s && s.sub) || "") : "" };
+    if (kind === "sub") SUB().open(S.adj, U().isSub(c) ? c : s && s.st === "sub" ? pickAsCheck(s) : {}, ordered, render,
+                                   (x.d.order && x.d.order.store_key) || "");
     render(); focusAdj();
   }
 
@@ -332,23 +357,27 @@ const BATCH = (() => {
   function adjInput(v) { if (S.adj) S.adj.val = v; }
   function adjSub(v) { if (S.adj) S.adj.sub = v; }
   function adjReason(r) { const a = S.adj; if (!a) return; a.reason = a.reason === r ? "" : r; render(); }
-  function adjCancel() { S.adj = null; render(); }
+  function adjCancel() { S.adj = null; SUB().close(); render(); }
   function adjSave() {
     const a = S.adj; if (!a) return;
     const v = Number(a.val);
     if (isNaN(v) || v < 0) { alert("Enter the quantity you actually have."); return; }
-    const sub = String(a.sub || "").trim();
+    const sub = a.sp ? SUB().text(a.sp) : String(a.sub || "").trim();
+    SUB().close();
     if (a.scope === "m") {
-      if (a.kind === "sub") return setPick(a.i, { st: "sub", qty: v, sub });
+      if (a.kind === "sub") {
+        const f = SUB().fields(a.sp, v);
+        return setPick(a.i, { st: "sub", qty: v, sub, subPick: f.sub_item_number ? { item: f.sub_item_number, upc: f.sub_upc || "", desc: f.sub_desc || "" }
+                                                                : f.sub_desc ? { desc: f.sub_desc } : null });
+      }
       if (v >= a.max) return setPick(a.i, { st: "ok", qty: a.max });
       return setPick(a.i, v === 0 ? { st: "out", qty: 0, reason: a.reason || "Out of stock" } : { st: "less", qty: v, reason: a.reason || "" });
     }
     const x = ckLine(a.i); if (!x) return;
     const c = x.d.checks[String(x.l.line)] || {}, ordered = Number(x.l.qty) || 0;
-    if (a.kind === "sub") return saveLine(x.l, Object.assign({ qty_status: qtyStatus(v, ordered), actual_qty: v,
-      note: "Substituted" + (sub ? ": " + sub : ""), sub_item: sub || "Substituted" }, scanFields(c)));
+    if (a.kind === "sub") return saveLine(x.l, Object.assign(subLineFields(v, ordered, sub, SUB().fields(a.sp, v)), scanFields(c)));
     const st = qtyStatus(v, ordered);
-    saveLine(x.l, Object.assign({ qty_status: st, actual_qty: v, note: st === "ok" ? null : (v === 0 && !a.reason ? "Out of stock" : a.reason || null), sub_item: null }, scanFields(c)));
+    saveLine(x.l, Object.assign({ qty_status: st, actual_qty: v, note: st === "ok" ? null : (v === 0 && !a.reason ? "Out of stock" : a.reason || null) }, CLR(), scanFields(c)));
   }
   function adjHtml() {
     const a = S.adj;
@@ -357,7 +386,7 @@ const BATCH = (() => {
       <button class="step" onclick="BATCH.adjStep(1)" aria-label="One more">+</button><span class="lbl">${esc(a.unit)}</span>
       <button class="save" onclick="BATCH.adjSave()">Save</button></div>`;
     if (a.kind === "sub") return `<div class="adj"><div class="row"><span class="lbl">Substitute: how many are going?</span></div>${qty}
-      <input class="bt-subin" placeholder="Substituted with (brand, size), optional" value="${esc(a.sub)}" oninput="BATCH.adjSub(this.value)">
+      ${a.sp ? SUB().html(a.sp) : `<input class="bt-subin" placeholder="Substituted with (brand, size), optional" value="${esc(a.sub)}" oninput="BATCH.adjSub(this.value)">`}
       <div class="reasons"><button onclick="BATCH.adjCancel()">Cancel</button></div></div>`;
     return `<div class="adj"><div class="row"><span class="lbl">How many did you get? (of ${fmt(a.max)})</span></div>${qty}
       <div class="reasons">${LESS_REASONS.map(r => `<button class="${a.reason === r ? "on" : ""}" onclick="BATCH.adjReason('${r}')">${r}</button>`).join("")}
@@ -382,7 +411,8 @@ const BATCH = (() => {
     const d = S.data[id];
     return d.lines.map(l => ({ l, c: d.checks[String(l.line)] || {} })).filter(x => lineExc(x.c))
       .map(({ l, c }) => ({ line: l.line, item: l.item, desc: l.desc, ordered: l.qty, actual: c.actual_qty, qty_status: c.qty_status,
-        scan_status: c.scan_status, scanned_code: c.scanned_code, note: c.note, sub_item: c.sub_item || null }));
+        scan_status: c.scan_status, scanned_code: c.scanned_code, note: c.note, sub_item: c.sub_item || null,
+        sub_item_number: c.sub_item_number || null, sub_desc: c.sub_desc || null, sub_qty: c.sub_qty == null ? null : c.sub_qty }));
   }
   async function markPicked(force) {
     const id = S.cur, d = S.data[id], s = ordStats(id);
