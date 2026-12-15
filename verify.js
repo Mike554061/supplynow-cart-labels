@@ -82,10 +82,36 @@ const VERIFY = (() => {
     const device = ls.get(DEVICE_KEY, "");
     return (KEYLESS || !!ls.get(KEY_KEY, "")) && (device === "on" || (CFG.rollout === "on" && device !== "off"));
   }
-  function who() {
-    let w = ls.get(WHO_KEY, "") || S.user;
-    if (!w) { w = (prompt("Your name, for the verification log:") || "").trim() || "unknown"; ls.set(WHO_KEY, w); }
-    return w;
+  /* ---------- who is picking (12/14): asked once per phone per day, remembered for every order that day ----------
+     The shift sign-in ("Begin Selection") name is used when there is one; a blank answer or Cancel doesn't open the
+     order and "unknown" is never saved; "Not you? Switch" on an open order changes it for the rest of the day. A
+     signed-in identity (Cloudflare) still wins on the server. */
+  const WHO_DAY_KEY = "sn_verify_who_day";
+  function dayStr() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+  function setWho(n) { ls.set(WHO_DAY_KEY, { date: dayStr(), name: n }); ls.set(WHO_KEY, n); }
+  function shiftSelector() {
+    try { return typeof shiftKey === "function" ? ((ls.get(shiftKey(), {}) || {}).selector || "").trim() : ""; } catch (e) { return ""; }
+  }
+  function todaysWho() {
+    if (S.user) return S.user;
+    const w = ls.get(WHO_DAY_KEY, null);
+    if (w && w.date === dayStr() && w.name) return w.name;
+    const sh = shiftSelector();
+    if (sh) { setWho(sh); return sh; }
+    return "";
+  }
+  function askWho(msg) {
+    const last = ls.get(WHO_KEY, "");
+    const v = prompt(msg || "Who's picking on this phone today? (asked once a day)", last && !/^unknown$/i.test(last) ? last : "");
+    const n = (v || "").trim();
+    if (!n || /^unknown$/i.test(n)) return "";
+    setWho(n);
+    return n;
+  }
+  function who() { return todaysWho() || askWho() || "unknown"; }   // the open-order gate makes the last case rare
+  function switchWho() {
+    const n = askWho("Not you? Type your name — it's used on this phone for the rest of today.");
+    if (n) render();
   }
   function batchDate() { return (typeof loadedDate !== "undefined" && loadedDate) || $("#date").value; }
 
@@ -165,6 +191,7 @@ const VERIFY = (() => {
   async function openOrder(uid, from) {
     const ord = (ORDERS[String(uid).split(":")[0]] || []).find(x => x._uid === uid);   // any depot, not just the open one
     if (!ord) return;
+    if (!todaysWho() && !askWho()) return;          // no name, no order (asked once per phone per day)
     S.cur = { uid, from, ord, data: null, err: null, filter: "all", sort: "bin", adj: null, confirm: false };
     show("verify"); document.body.classList.add("verifying"); render();
     try {
@@ -407,7 +434,8 @@ const VERIFY = (() => {
     const d = S.cur.data;
     const head = `<div class="vhead"><button class="back" onclick="VERIFY.back()">‹ Back</button>
       <div><div class="eyebrow" style="margin:0 0 2px">Pick order</div><div class="ltitle">${esc(o.acct)}</div>
-      <div class="lcount">${esc(o.win || "—")} · ${esc(o.type.toUpperCase())} · ${esc(o._tag || "")}${d ? ` · #${esc(d.order.order_number)}` : ""}</div></div></div>`;
+      <div class="lcount">${esc(o.win || "—")} · ${esc(o.type.toUpperCase())} · ${esc(o._tag || "")}${d ? ` · #${esc(d.order.order_number)}` : ""}</div>
+      <div class="vwho">Picking as <b>${esc(todaysWho() || "—")}</b>${S.user ? "" : ` · <button class="linkbtn" onclick="VERIFY.switchWho()">Not you? Switch</button>`}</div></div></div>`;
     if (!d) {
       host.innerHTML = head + `<div class="vmsg">${S.cur.err ? esc(S.cur.err) : "Pulling the order lines…"}</div>`;
       return;
@@ -901,7 +929,7 @@ const VERIFY = (() => {
     </div>`);
   });
 
-  return { showImg, enabled, source, loadWarehouse, badge, syncBadges, openOrder, back, render, setFilter, setSort,
+  return { showImg, enabled, source, loadWarehouse, badge, syncBadges, openOrder, back, render, setFilter, setSort, switchWho,
            qtyOk, qtyAdj, adjStep, adjInput, adjReason, adjCancel, adjSave, markPicked, undoPicked, cancelConfirm,
            scanLine, scanAll, closeScanner, torch, typeLast5, onPhoto,
            pickQty, pickStep, pickInput, pickReason, pickAdjCancel, pickAdjSave, pickSkip, pickMarkWrong,

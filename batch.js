@@ -127,7 +127,7 @@ const BATCH = (() => {
     const list = chosen();
     if (!list.length) return;
     if (S.b && !confirm("End the batch in progress and start this one? Orders already marked picked stay picked.")) return;
-    net().who();                      // the name on the pick log, asked once per phone
+    if (net().who() === "unknown") return;   // the name on the pick log, asked once per phone per day; none = no batch
     S.b = { id: Date.now().toString(36), loc: state.loc, day: day(), mode: S.mode, slot: S.mode === "slot" ? S.slot : "",
             ids: list.map(o => o.id), picks: {}, done: {}, stats: {}, started: Date.now() };
     S.data = {}; S.proof = {}; S.filter = "todo"; S.adj = null;
