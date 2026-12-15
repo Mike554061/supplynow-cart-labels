@@ -417,7 +417,7 @@ const BATCH = (() => {
   async function markPicked(force) {
     const id = S.cur, d = S.data[id], s = ordStats(id);
     if (!s) return;
-    if (!force && s.done < s.total) { S.confirm = true; return render(); }
+    if (s.done < s.total) { S.confirm = true; return render(); }   // every line checked before it closes
     S.confirm = false; S.busy = true; render();
     const pr = S.proof[id];
     if (pr && pr.p) await pr.p;                    // the proof photo goes up first, so depot@'s email can carry it
@@ -591,8 +591,8 @@ const BATCH = (() => {
         <label class="bt-cam">${pr || had ? "Retake" : "Take photo"}<input type="file" accept="image/*" capture="environment" onchange="BATCH.proofPick(this)"></label>
       </div>
       <div class="vfoot">
-        ${S.confirm && !done ? `<div class="vconfirm"><b>${s.total - s.done} of ${s.total} lines aren't checked yet.</b> Mark this order picked anyway?
-          <div class="row"><button onclick="BATCH.cancelConfirm()">Keep checking</button><button class="go" onclick="BATCH.markPicked(true)">Mark picked</button></div></div>` : ""}
+        ${S.confirm && !done ? `<div class="vconfirm"><b>${s.total - s.done} of ${s.total} lines aren't checked yet.</b> Check each one to mark this order picked.
+          <div class="row"><button onclick="BATCH.cancelConfirm()">Keep checking</button></div></div>` : ""}
         ${done ? `<button class="isdone" onclick="BATCH.undoPicked()">Picked ✓ · tap to undo</button>`
                : `<button class="${s.done === s.total ? "ready" : ""}" ${S.busy ? "disabled" : ""} onclick="BATCH.markPicked(false)">${S.busy ? "Saving…" : `Mark order picked${s.exc ? ` · ${s.exc} exception${s.exc > 1 ? "s" : ""}` : ""}`}</button>`}
       </div>`;

@@ -217,9 +217,9 @@ const VERIFY = (() => {
     if (c.qty_status === "ok") return "st-ok";
     return "";
   }
-  // done = quantity confirmed and item scanned (or checked by sight in a batch pick); an out-of-stock line
-  // (less, 0) has nothing to scan; a substituted line is done once the substitute is entered (its barcode isn't the ordered one)
-  const isComplete = c => !!c.qty_status && (isScanned(c) || isVisual(c) || (c.qty_status === "less" && Number(c.actual_qty) === 0) || hasSubEntry(c));
+  // done = the line is checked (✓, Less or More): a check counts as the item picked; scanning the UPC is optional.
+  // A substituted line is done once the substitute is entered (or scanned).
+  const isComplete = c => !!c.qty_status && (!isSub(c) || hasSubEntry(c) || isScanned(c));
   const isException = c => c.qty_status === "less" || c.qty_status === "more" || c.scan_status === "mismatch" || isSub(c);
   function summary() {
     const L = S.cur.data.lines, out = { total: L.length, qty: 0, scanned: 0, complete: 0, clean: 0, exceptions: 0 };
@@ -329,7 +329,7 @@ const VERIFY = (() => {
   }
   async function markPicked(force) {
     const s = summary();
-    if (!force && s.complete < s.total) { S.cur.confirm = true; render(); return; }
+    if (s.complete < s.total) { S.cur.confirm = true; render(); return; }   // every line checked before it closes
     const uid = S.cur.uid;
     if (S.cur.from === "ops") { const rs = runGet(state.opsLoc); rs[uid] = rs[uid] || {}; rs[uid].done = true; lsSet(runKey(state.opsLoc), rs); }
     else if (!state.done[uid]) markDone(uid);          // pings dispatch; the sandbox logs it instead
@@ -445,11 +445,11 @@ const VERIFY = (() => {
           <button class="${S.cur.sort === "line" ? "on" : ""}" onclick="VERIFY.setSort('line')">Line</button>
         </div>
       </div>
-      <p class="vnote">A line is picked once its quantity is confirmed and its UPC is scanned. ${d.matched_from ? "Matched from the live feed's rounded order number." : ""}</p>
+      <p class="vnote">A line is picked once it is checked (✓, Less or More). Scanning the UPC is optional. ${d.matched_from ? "Matched from the live feed's rounded order number." : ""}</p>
       ${lines.length ? lines.map(lineHtml).join("") : `<div class="vmsg">${S.cur.filter === "exc" ? "No exceptions on this order." : "Every line is picked."}</div>`}
       <div class="vfoot">
-        ${S.cur.confirm && !done ? `<div class="vconfirm"><b>${s.total - s.complete} of ${s.total} lines aren't picked yet.</b> Mark this order picked anyway?
-          <div class="row"><button onclick="VERIFY.cancelConfirm()">Keep picking</button><button class="go" onclick="VERIFY.markPicked(true)">Mark picked</button></div></div>` : ""}
+        ${S.cur.confirm && !done ? `<div class="vconfirm"><b>${s.total - s.complete} of ${s.total} lines aren't checked yet.</b> Check each one (✓, Less or More) to mark this order picked.
+          <div class="row"><button onclick="VERIFY.cancelConfirm()">Keep picking</button></div></div>` : ""}
         ${done ? `<button class="isdone" onclick="VERIFY.undoPicked()">Picked ✓ · tap to undo</button>`
                : `<button class="${s.complete === s.total && s.total ? "ready" : ""}" onclick="VERIFY.markPicked(false)">Mark order picked${s.exceptions ? ` · ${s.exceptions} exception${s.exceptions > 1 ? "s" : ""}` : ""}</button>`}
         ${pending ? `<div class="vpend">${pending} check${pending > 1 ? "s" : ""} saved on this phone, will sync when the connection is back</div>` : ""}
